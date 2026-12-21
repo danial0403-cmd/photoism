@@ -183,7 +183,6 @@
       gap: 14px;
     }
 
-    /* 4:3 비율을 유지하면서 가능한 크게 확장 */
     .stage-panel {
       position: relative;
       width: 100%;
@@ -258,7 +257,6 @@
     }
     .flash-overlay.active { opacity: 1; }
 
-    /* 하단 가로 4컷 확인 스트립 */
     .horizontal-strip {
       width: 100%;
       max-width: 820px;
@@ -772,6 +770,24 @@
       countdownEl.classList.remove("show");
     }
 
+    function applyPixelMonoFallback(ctx, width, height, grayscalePct, contrastPct, brightnessPct) {
+      const ratio = Math.min(1, Math.max(0, grayscalePct / 100));
+      if (ratio <= 0) return;
+      const imgData = ctx.getImageData(0, 0, width, height);
+      const data = imgData.data;
+      const cFactor = (contrastPct / 100);
+      const bFactor = (brightnessPct / 100);
+      for (let i = 0; i < data.length; i += 4) {
+        const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        const mono = ((lum - 128) * cFactor + 128) * bFactor;
+        const clamped = Math.max(0, Math.min(255, mono));
+        data[i] = data[i] * (1 - ratio) + clamped * ratio;
+        data[i + 1] = data[i + 1] * (1 - ratio) + clamped * ratio;
+        data[i + 2] = data[i + 2] * (1 - ratio) + clamped * ratio;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
     function captureSingleFrame() {
       if (!videoEl.videoWidth) return null;
       const targetRatio = 4 / 3;
@@ -790,11 +806,20 @@
       captureCanvas.width = 1040;
       captureCanvas.height = 780;
       const ctx = captureCanvas.getContext("2d");
+      const supportsFilter = typeof ctx.filter === "string";
 
       ctx.save();
+      if (supportsFilter) {
+        ctx.filter = "grayscale(100%) contrast(138%) brightness(106%)";
+      }
       ctx.scale(-1, 1);
       ctx.drawImage(videoEl, sx, sy, sw, sh, -captureCanvas.width, 0, captureCanvas.width, captureCanvas.height);
       ctx.restore();
+
+      // iOS/iPadOS Safari에서 ctx.filter가 무시되는 경우를 대비한 2차 보정
+      if (!supportsFilter || ctx.filter === "none") {
+        applyPixelMonoFallback(ctx, captureCanvas.width, captureCanvas.height, 100, 138, 106);
+      }
 
       flashEl.classList.add("active");
       setTimeout(() => flashEl.classList.remove("active"), 150);
@@ -859,10 +884,28 @@
 
       loadedImages.forEach((img, idx) => {
         const slot = PHOTOISM_SLOTS[idx];
-        ctx.save();
-        ctx.filter = cssFilter;
-        ctx.drawImage(img, slot.x, slot.y, slot.w, slot.h);
-        ctx.restore();
+        const tempCanvas = document.createElement("canvas");
+        tempCanvas.width = slot.w;
+        tempCanvas.height = slot.h;
+        const tCtx = tempCanvas.getContext("2d");
+        const supportsFilter = typeof tCtx.filter === "string";
+
+        if (supportsFilter) {
+          tCtx.filter = cssFilter;
+        }
+        tCtx.drawImage(img, 0, 0, slot.w, slot.h);
+        if (!supportsFilter || tCtx.filter === "none") {
+          applyPixelMonoFallback(
+            tCtx,
+            slot.w,
+            slot.h,
+            filterState.grayscale,
+            filterState.contrast,
+            filterState.brightness
+          );
+        }
+
+        ctx.drawImage(tempCanvas, slot.x, slot.y);
 
         ctx.fillStyle = "rgba(0,0,0,0.08)";
         for (let y = slot.y; y < slot.y + slot.h; y += 6) {
